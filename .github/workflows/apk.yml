@@ -11,10 +11,11 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
-      - name: Zip'i aç ve projeyi bul
+      - name: Zip'i ac ve projeyi bul
         run: |
           if ls BlockMaster.part* >/dev/null 2>&1; then
             cat BlockMaster.part* > birlesik.zip
@@ -23,17 +24,89 @@ jobs:
             ZIP=$(ls -t *.zip | head -1)
           fi
           echo "Zip: $ZIP"
-          mkdir -p work && unzip -q "$ZIP" -d work
-          PROJ=$(dirname "$(find work -name project.godot -not -path '*/addons/*' | head -1)")
+          mkdir -p work
+          unzip -q "$ZIP" -d work
+          chmod -R u+rwX,go+rX work
+          PROJ_FILE=$(find work -name project.godot -not -path '*/addons/*' | head -1)
+          if [ -z "$PROJ_FILE" ]; then
+            echo "::error::Zip icinde project.godot bulunamadi"
+            exit 1
+          fi
+          PROJ="$PWD/$(dirname "$PROJ_FILE")"
           echo "Proje: $PROJ"
-          echo "PROJ=$PWD/$PROJ" >> $GITHUB_ENV
+          echo "PROJ=$PROJ" >> "$GITHUB_ENV"
 
-      - name: Eksik AdMob Android dosyasını ekle
+      - name: AdMob Android disa aktarici dosyasini yaz
         run: |
-          F="$PROJ/addons/admob/internal/exporters/android/export_plugin.gd"
-          if [ -d "$PROJ/addons/admob" ] && [ ! -f "$F" ]; then
-            mkdir -p "$(dirname "$F")"
-            printf '@tool\nextends "res://addons/admob/internal/exporters/base_export_plugin.gd"\n\nfunc _get_name() -> String:\n\treturn "PoingAdMobAndroid"\n\nfunc _supports_platform(platform: EditorExportPlatform) -> bool:\n\treturn platform is EditorExportPlatformAndroid\n' > "$F"
+          if [ -d "$PROJ/addons/admob" ]; then
+            D="$PROJ/addons/admob/internal/exporters/android"
+            mkdir -p "$D"
+            cat > "$D/export_plugin.gd" <<'GDEOF'
+          @tool
+          extends "res://addons/admob/internal/exporters/base_export_plugin.gd"
+
+          const ROOT_BIN_PATH := "res://addons/admob/android/bin"
+
+          var _configs: Array = []
+
+
+          func _get_name() -> String:
+              return "PoingAdMobAndroid"
+
+
+          func _android_enabled() -> bool:
+              return _get_setting(ProjectSettingsService.get_android_setting_path("enabled"), true) as bool
+
+
+          func _supports_platform(platform: EditorExportPlatform) -> bool:
+              return platform is EditorExportPlatformAndroid and _android_enabled()
+
+
+          func _export_begin(_features: PackedStringArray, _is_debug: bool, _path: String, _flags: int) -> void:
+              _configs.clear()
+              for lib_name in _discover_enabled_libs(ROOT_BIN_PATH):
+                  var script_path := ROOT_BIN_PATH.path_join(lib_name).path_join("poing_godot_admob_" + lib_name + ".gd")
+                  if FileAccess.file_exists(script_path):
+                      var cfg = load(script_path).new()
+                      if cfg != null:
+                          _configs.append(cfg)
+                  else:
+                      push_warning("AdMob: Android kutuphanesi bulunamadi: " + script_path)
+
+
+          func _get_android_libraries(platform: EditorExportPlatform, debug: bool) -> PackedStringArray:
+              var result := PackedStringArray()
+              for cfg in _configs:
+                  if cfg.has_method("_get_android_libraries"):
+                      result.append_array(cfg._get_android_libraries(platform, debug))
+              return result
+
+
+          func _get_android_dependencies(platform: EditorExportPlatform, debug: bool) -> PackedStringArray:
+              var result := PackedStringArray()
+              for cfg in _configs:
+                  if cfg.has_method("_get_android_dependencies"):
+                      result.append_array(cfg._get_android_dependencies(platform, debug))
+              return result
+
+
+          func _get_android_dependencies_maven_repos(platform: EditorExportPlatform, debug: bool) -> PackedStringArray:
+              var result := PackedStringArray()
+              for cfg in _configs:
+                  if cfg.has_method("_get_android_dependencies_maven_repos"):
+                      result.append_array(cfg._get_android_dependencies_maven_repos(platform, debug))
+              return result
+
+
+          func _get_android_manifest_application_element_contents(_platform: EditorExportPlatform, _debug: bool) -> String:
+              var app_id := _get_setting(ProjectSettingsService.get_android_setting_path("app_id"), "") as String
+              if app_id.is_empty():
+                  return ""
+              return '<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="%s" />\n' % app_id
+          GDEOF
+            echo "AdMob export_plugin.gd yazildi"
+          else
+            echo "Projede AdMob yok, atlandi"
           fi
 
       - uses: actions/setup-java@v4
@@ -43,41 +116,62 @@ jobs:
 
       - name: Android SDK paketleri
         run: |
-          SDKM=$(find $ANDROID_HOME/cmdline-tools -name sdkmanager | head -1)
+          SDKM=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -1)
           echo "sdkmanager: $SDKM"
-          yes | $SDKM --licenses >/dev/null || true
-          $SDKM "platform-tools" "build-tools;35.0.1" "platforms;android-35" "platforms;android-36" "cmake;3.10.2.4988404" "ndk;28.1.13356709"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platform-tools" "build-tools;35.0.1" "platforms;android-35" "platforms;android-36" "cmake;3.10.2.4988404" "ndk;28.1.13356709"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
 
-      - name: Godot ve export şablonlarını indir
+      - name: Godot ve export sablonlarini indir
         run: |
           B="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable"
-          curl -sL -o godot.zip "$B/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
-          curl -sL -o tpz.zip "$B/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
-          unzip -q godot.zip && sudo mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
+          curl -fsSL -o godot.zip "$B/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -fsSL -o tpz.zip "$B/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q godot.zip
+          sudo mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
+          sudo chmod +x /usr/local/bin/godot
           T="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-          mkdir -p "$T" && unzip -q tpz.zip -d tpl && mv tpl/templates/* "$T/"
+          mkdir -p "$T"
+          unzip -q tpz.zip -d tpl
+          mv tpl/templates/* "$T/"
+          godot --version
 
-      - name: Debug keystore ve editör ayarları
+      - name: Debug anahtari ve editor ayarlari
         run: |
           keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android \
-            -keystore $HOME/debug.keystore -storepass android \
+            -keystore "$HOME/debug.keystore" -storepass android \
             -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
-          mkdir -p $HOME/.config/godot
           {
-            echo '[gd_resource type="EditorSettings" format=3]'
-            echo '[resource]'
-            echo "export/android/java_sdk_path = \"$JAVA_HOME\""
-            echo "export/android/android_sdk_path = \"$ANDROID_HOME\""
-            echo "export/android/debug_keystore = \"$HOME/debug.keystore\""
-            echo 'export/android/debug_keystore_user = "androiddebugkey"'
-            echo 'export/android/debug_keystore_pass = "android"'
-          } > $HOME/.config/godot/editor_settings-4.tres
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$HOME/debug.keystore"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$HOME/debug.keystore"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$HOME/.config/godot"
+          for N in editor_settings-4.tres "editor_settings-${GODOT_VERSION}.tres"; do
+            {
+              echo '[gd_resource type="EditorSettings" format=3]'
+              echo '[resource]'
+              echo "export/android/java_sdk_path = \"$JAVA_HOME\""
+              echo "export/android/android_sdk_path = \"$ANDROID_HOME\""
+              echo "export/android/debug_keystore = \"$HOME/debug.keystore\""
+              echo 'export/android/debug_keystore_user = "androiddebugkey"'
+              echo 'export/android/debug_keystore_pass = "android"'
+            } > "$HOME/.config/godot/$N"
+          done
 
-      - name: Projeyi içe aktar
+      - name: Projeyi ice aktar (AdMob Android dosyalari da iner)
         working-directory: ${{ env.PROJ }}
-        run: godot --headless --import || true
+        run: |
+          godot --headless --import || true
+          godot --headless --import || true
+          if [ -d addons/admob ] && [ ! -f addons/admob/android/bin/ads/poing_godot_admob_ads.gd ]; then
+            echo "::warning::AdMob Android dosyalari inmedi, APK reklamsiz olabilir"
+          fi
 
-      - name: Android build şablonunu kur
+      - name: Android build sablonunu kur
         working-directory: ${{ env.PROJ }}
         run: |
           mkdir -p android/build
@@ -90,8 +184,10 @@ jobs:
         run: |
           mkdir -p build
           godot --headless --export-debug "Android APK" build/BlockMaster.apk
+          ls -la build
 
       - uses: actions/upload-artifact@v4
         with:
           name: BlockMaster-apk
           path: ${{ env.PROJ }}/build/BlockMaster.apk
+          if-no-files-found: error
