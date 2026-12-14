@@ -41,12 +41,12 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
       - name: Android SDK paketleri
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "build-tools;35.0.1" "platforms;android-35" "platforms;android-36" "cmake;3.10.2.4988404" "ndk;28.1.13356709"
+          SDKM=$(find $ANDROID_HOME/cmdline-tools -name sdkmanager | head -1)
+          echo "sdkmanager: $SDKM"
+          yes | $SDKM --licenses >/dev/null || true
+          $SDKM "platform-tools" "build-tools;35.0.1" "platforms;android-35" "platforms;android-36" "cmake;3.10.2.4988404" "ndk;28.1.13356709"
 
       - name: Godot ve export şablonlarını indir
         run: |
