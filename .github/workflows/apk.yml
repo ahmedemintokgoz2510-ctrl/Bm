@@ -3,7 +3,7 @@ name: APK derle
 on:
   workflow_dispatch:
   push:
-    paths: ["*.zip", "BlockMaster.part*"]
+    paths: ["*.zip", "BlockMaster*"]
 
 env:
   GODOT_VERSION: "4.7"
@@ -14,11 +14,21 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Zip'i ac ve projeyi bul
         run: |
-          if ls BlockMaster.part* >/dev/null 2>&1; then
-            cat BlockMaster.part* > birlesik.zip
+          pick() {
+            for f in BlockMaster*part$1*; do
+              [ -f "$f" ] && echo "$(git log -1 --format=%ct -- "$f") $f"
+            done | sort -k1,1n -k2V | tail -1 | cut -d' ' -f2-
+          }
+          P0=$(pick 00)
+          P1=$(pick 01)
+          if [ -n "$P0" ] && [ -n "$P1" ]; then
+            echo "Parcalar: $P0 + $P1"
+            cat "$P0" "$P1" > birlesik.zip
             ZIP=birlesik.zip
           else
             ZIP=$(ls -t *.zip | head -1)
@@ -191,3 +201,4 @@ jobs:
           name: BlockMaster-apk
           path: ${{ env.PROJ }}/build/BlockMaster.apk
           if-no-files-found: error
+          
