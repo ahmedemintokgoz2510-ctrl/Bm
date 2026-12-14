@@ -1,0 +1,97 @@
+name: APK derle
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["*.zip", "BlockMaster.part*"]
+
+env:
+  GODOT_VERSION: "4.7"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Zip'i aç ve projeyi bul
+        run: |
+          if ls BlockMaster.part* >/dev/null 2>&1; then
+            cat BlockMaster.part* > birlesik.zip
+            ZIP=birlesik.zip
+          else
+            ZIP=$(ls -t *.zip | head -1)
+          fi
+          echo "Zip: $ZIP"
+          mkdir -p work && unzip -q "$ZIP" -d work
+          PROJ=$(dirname "$(find work -name project.godot -not -path '*/addons/*' | head -1)")
+          echo "Proje: $PROJ"
+          echo "PROJ=$PWD/$PROJ" >> $GITHUB_ENV
+
+      - name: Eksik AdMob Android dosyasını ekle
+        run: |
+          F="$PROJ/addons/admob/internal/exporters/android/export_plugin.gd"
+          if [ -d "$PROJ/addons/admob" ] && [ ! -f "$F" ]; then
+            mkdir -p "$(dirname "$F")"
+            printf '@tool\nextends "res://addons/admob/internal/exporters/base_export_plugin.gd"\n\nfunc _get_name() -> String:\n\treturn "PoingAdMobAndroid"\n\nfunc _supports_platform(platform: EditorExportPlatform) -> bool:\n\treturn platform is EditorExportPlatformAndroid\n' > "$F"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Android SDK paketleri
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "build-tools;35.0.1" "platforms;android-35" "platforms;android-36" "cmake;3.10.2.4988404" "ndk;28.1.13356709"
+
+      - name: Godot ve export şablonlarını indir
+        run: |
+          B="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable"
+          curl -sL -o godot.zip "$B/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -sL -o tpz.zip "$B/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q godot.zip && sudo mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
+          T="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$T" && unzip -q tpz.zip -d tpl && mv tpl/templates/* "$T/"
+
+      - name: Debug keystore ve editör ayarları
+        run: |
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android \
+            -keystore $HOME/debug.keystore -storepass android \
+            -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          mkdir -p $HOME/.config/godot
+          {
+            echo '[gd_resource type="EditorSettings" format=3]'
+            echo '[resource]'
+            echo "export/android/java_sdk_path = \"$JAVA_HOME\""
+            echo "export/android/android_sdk_path = \"$ANDROID_HOME\""
+            echo "export/android/debug_keystore = \"$HOME/debug.keystore\""
+            echo 'export/android/debug_keystore_user = "androiddebugkey"'
+            echo 'export/android/debug_keystore_pass = "android"'
+          } > $HOME/.config/godot/editor_settings-4.tres
+
+      - name: Projeyi içe aktar
+        working-directory: ${{ env.PROJ }}
+        run: godot --headless --import || true
+
+      - name: Android build şablonunu kur
+        working-directory: ${{ env.PROJ }}
+        run: |
+          mkdir -p android/build
+          unzip -q "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/android_source.zip" -d android/build
+          touch android/build/.gdignore
+          echo "${GODOT_VERSION}.stable" > android/.build_version
+
+      - name: APK al
+        working-directory: ${{ env.PROJ }}
+        run: |
+          mkdir -p build
+          godot --headless --export-debug "Android APK" build/BlockMaster.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BlockMaster-apk
+          path: ${{ env.PROJ }}/build/BlockMaster.apk
